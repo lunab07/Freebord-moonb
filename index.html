@@ -250,6 +250,69 @@ const TOOLS=[['select','선택','V'],['hand','화면 이동','H'],['pen','펜','
 let opts={pen:{color:'#1b1420',width:3},marker:{color:'#ffd91a',width:18},eraser:{width:24},text:{color:'#1b1420',size:24,font:'sans',bold:false,fill:''},note:{color:'#1b1420',size:18,font:'sans',bold:false,fill:'#fff1a6'},symbol:{ch:'★',color:'#ff6f1f',size:48},shape:{kind:'rect',color:'#1b1420',width:2,fill:''},link:{color:'#1b1420',width:2,dash:false,arrow:'end',route:'curve'}};
 try{const o=JSON.parse(localStorage.getItem('moboard-opts')||'{}');for(const k in opts)Object.assign(opts[k],o[k])}catch{}
 
+/* ---------- 래스터 그림 ----------
+   펜 자국은 선이 아니라 픽셀로 남는다. 보드가 무한하므로 512px 타일로 나눠 그린 곳만 보관한다.
+   항목 {type:'ink', x, y, s, tiles:{'열,행':Tile}} 에서 타일 한 칸은 보드에서 TW*s 크기다.
+   타일은 고치지 않고 복사해서 바꾼다. 그래야 되돌리기가 예전 타일을 그대로 가리킨다. */
+const TS=512,TR=2,TW=TS/TR,MAXT=300;
+class Tile{constructor(c,u=''){this.c=c;this.u=u;this.m=null;this.x=undefined}
+  get url(){return this.u||=this.c.toDataURL('image/png')}
+  toJSON(){return this.url}
+  get el(){if(this.c)return this.c;this.m||this.load();return this.m}
+  get ok(){const e=this.el;return e===this.c||e.complete}
+  load(f){const m=this.m=new Image();m.onload=()=>{if(this.m===m)f?.();redraw();if(openL.size&&!f)layerUI()};m.src=this.url}
+  /* 메모리를 비운다. 그림으로 다시 읽힌 다음에 캔버스를 놓아서 깜빡이지 않는다 */
+  pack(){if(this.c&&!this.m)this.load(()=>{this.c=null})}
+  /* 픽셀이 있는 범위 [x0,y0,x1,y1], 비었으면 null */
+  get ext(){if(this.x!==undefined)return this.x;if(!this.ok)return[0,0,TS,TS];scan.clearRect(0,0,TS,TS);const e=this.el;if(this.c||e.naturalWidth)scan.drawImage(e,0,0,TS,TS);
+    const d=new Uint32Array(scan.getImageData(0,0,TS,TS).data.buffer);let a=TS,b=TS,x=-1,y=-1;for(let j=0,k=0;j<TS;j++)for(let i=0;i<TS;i++,k++)if(d[k]>>>24>8){if(i<a)a=i;if(i>x)x=i;if(j<b)b=j;y=j}
+    return this.x=x<0?null:[a,b,x+1,y+1]}}
+const scan=Object.assign(document.createElement('canvas'),{width:TS,height:TS}).getContext('2d',{willReadFrequently:true}),dotc=Object.assign(document.createElement('canvas'),{width:16,height:16}).getContext('2d',{willReadFrequently:true});
+const tilesOf=i=>Object.entries(i.tiles).map(([k,t])=>[...k.split(',').map(Number),t,k]);
+const inkReady=its=>Promise.all(its.filter(i=>i.type==='ink').flatMap(i=>Object.values(i.tiles)).map(t=>t.ok||t.m.decode().catch(()=>{})));
+const inkLoaded=its=>{const a=its.filter(i=>i.type==='ink').flatMap(i=>Object.values(i.tiles)).filter(t=>!t.ok);if(a.length)toast('그림을 불러오는 중이에요. 잠시 뒤에 다시 그려 주세요');return!a.length};
+/* 반지름 R인 붓이 pts를 지날 때 닿는 타일 */
+function touch(pts,R,o){const z=TW*o.s,S=new Set(),q=(x,y)=>{for(let a=Math.floor((x-R-o.x)/z);a<=Math.floor((x+R-o.x)/z);a++)for(let b=Math.floor((y-R-o.y)/z);b<=Math.floor((y+R-o.y)/z);b++)S.add(a+','+b)};
+  for(let k=0;k<pts.length;k+=2){if(k){const n=Math.min(4000,Math.ceil(Math.hypot(pts[k]-pts[k-2],pts[k+1]-pts[k-1])/(z/4)));for(let m=1;m<n;m++)q(pts[k-2]+(pts[k]-pts[k-2])*m/n,pts[k-1]+(pts[k+1]-pts[k-1])*m/n)}q(pts[k],pts[k+1])}return S}
+/* keys 타일에 f로 그린 새 항목. own은 이번 동작에서 이미 복사해 둔 타일이라 바로 고쳐도 된다 */
+function inkDraw(o,keys,f,own=new Set(),only=false){const tiles={...o.tiles};for(const k of keys){let t=tiles[k];if(!t&&only)continue;const[a,b]=k.split(',').map(Number);
+    if(!own.has(t)){const c=document.createElement('canvas');c.width=c.height=TS;if(t&&(t.c||t.el.naturalWidth))c.getContext('2d').drawImage(t.el,0,0,TS,TS);t=tiles[k]=new Tile(c);own.add(t)}
+    t.u='';t.m=null;t.x=undefined;const c=t.c.getContext('2d'),z=TR/o.s;c.save();c.setTransform(z,0,0,z,-o.x*z-a*TS,-o.y*z-b*TS);f(c);c.restore()}return{...o,tiles}}
+function inkTrim(o){const tiles={};let n=0;for(const k in o.tiles)if(o.tiles[k].ext){tiles[k]=o.tiles[k];n++}return n?{...o,tiles}:null}
+function inkBounds(o){let r=null;const u=o.s/TR;for(const[a,b,t]of tilesOf(o)){const e=t.ext;if(!e)continue;const x=o.x+(a*TS+e[0])*u,y=o.y+(b*TS+e[1])*u,X=o.x+(a*TS+e[2])*u,Y=o.y+(b*TS+e[3])*u;r=r?[Math.min(r[0],x),Math.min(r[1],y),Math.max(r[2],X),Math.max(r[3],Y)]:[x,y,X,Y]}
+  return r?{x:r[0],y:r[1],w:r[2]-r[0],h:r[3]-r[1]}:{x:o.x,y:o.y,w:0,h:0}}
+/* 타일 경계에 실금이 보이지 않게 화면 픽셀에 맞춰 그린다 */
+function inkPaint(c,o){const m=c.getTransform(),z=TW*o.s*m.a,ox=o.x*m.a+m.e,oy=o.y*m.d+m.f,w=c.canvas.width,hh=c.canvas.height;c.setTransform(1,0,0,1,0,0);c.imageSmoothingQuality='medium';
+  for(const[a,b,t]of tilesOf(o)){const x=Math.round(ox+a*z),y=Math.round(oy+b*z),X=Math.round(ox+(a+1)*z),Y=Math.round(oy+(b+1)*z);if(X<=x||Y<=y||X<=0||Y<=0||x>=w||y>=hh)continue;const e=t.el;if(t.c||(e.complete&&e.naturalWidth))c.drawImage(e,x,y,X-x,Y-y)}c.setTransform(m)}
+function inkHit(o,x,y,tol){dotc.setTransform(1,0,0,1,0,0);dotc.clearRect(0,0,16,16);const z=8/Math.max(tol,.01);dotc.setTransform(z,0,0,z,8-x*z,8-y*z);inkPaint(dotc,o);const d=dotc.getImageData(0,0,16,16).data;for(let k=3;k<d.length;k+=4)if(d[k]>24)return true;return false}
+const newInk=(layer,s=1)=>({type:'ink',id:uid(),layer,x:0,y:0,s,tiles:{}});
+/* 아주 넓게 축소해서 그은 선은 타일이 너무 많아지지 않게 성긴 타일을 쓴다 */
+const inkScale=i=>{let q=1;while(q<4096&&touch(i.pts,i.width/2+1,{x:0,y:0,s:q}).size>MAXT)q*=2;return q};
+const inkStroke=(o,i,own)=>inkDraw(o,touch(i.pts,i.width/2+1,o),c=>paint(c,i),own);
+const cross=(a,b)=>a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+/* 새로 그은 선은 지금 레이어의 그림에 합쳐진다. 사이에 겹치는 사진이나 글이 있으면 그 위에 새 그림을 만든다 */
+function inkAdd(i){const q=inkScale(i),b=ptsBox(i.pts,i.width/2+1);night=isDark(doc.bg);let to=null;
+  for(let n=doc.items.length;n--;){const o=doc.items[n];if(o.layer!==doc.active||o.hidden)continue;if(o.type==='ink'&&!o.solo&&!o.locked&&(o.s===q||(q===1&&o.s>=.5&&o.s<=1))){to=o;break}if(cross(bounds(o),b))break}
+  change(()=>{doc.items=to?doc.items.map(o=>o===to?inkStroke(o,i):o):[...doc.items,inkStroke(newInk(doc.active,q),i)]})}
+/* b를 a 위에 합친다 */
+function inkFuse(a,b){const z=TW*b.s,own=new Set();for(const[x,y]of tilesOf(b)){const p=b.x+x*z,q=b.y+y*z,e=.01*a.s;a=inkDraw(a,touch([p+z/2,q+z/2],z/2-e,a),c=>{c.beginPath();c.rect(p,q,z,z);c.clip();inkPaint(c,{...b,tiles:{[x+','+y]:b.tiles[x+','+y]}})},own)}return a}
+/* 상자 안의 그림만 떼어 낸다: [남은 그림, 떼어 낸 그림] */
+function inkCut(o,B){const u=o.s/TR,X=Math.round((B.x-o.x)/u),Y=Math.round((B.y-o.y)/u),X1=Math.round((B.x+B.w-o.x)/u),Y1=Math.round((B.y+B.h-o.y)/u),rest={},cut={};
+  for(const[a,b,t,k]of tilesOf(o)){const x=X-a*TS,y=Y-b*TS,w=X1-X,hh=Y1-Y;if(x>=TS||y>=TS||x+w<=0||y+hh<=0){rest[k]=t;continue}if(x<=0&&y<=0&&x+w>=TS&&y+hh>=TS){cut[k]=t;continue}
+    const mk=inside=>{const c=document.createElement('canvas');c.width=c.height=TS;const g=c.getContext('2d');if(inside){g.beginPath();g.rect(x,y,w,hh);g.clip()}if(t.c||t.el.naturalWidth)g.drawImage(t.el,0,0,TS,TS);if(!inside)g.clearRect(x,y,w,hh);return new Tile(c)};rest[k]=mk(false);cut[k]=mk(true)}
+  return[inkTrim({...o,tiles:rest}),inkTrim({...o,id:uid(),tiles:cut,cut:true})]}
+/* 떼어 낸 조각은 선택이 풀리면 원래 그림에 다시 합쳐진다 */
+function settle(){const c=doc.items.filter(i=>i.cut&&!sel.has(i.id));if(!c.length||!c.every(i=>Object.values(i.tiles).every(t=>t.ok)))return;let L=doc.items.slice();
+  for(const i of c){const n=L.findIndex(o=>o.id===i.id);let k=n-1;while(k>=0&&L[k].layer!==i.layer)k--;const a=L[k];if(a?.type==='ink'&&!a.solo&&!a.hidden&&!a.locked&&!i.hidden&&!i.locked&&Object.values(a.tiles).every(t=>t.ok)){L[k]=inkFuse(a,i);L.splice(n,1)}else{const{cut,...o}=i;L[n]=o}}doc.items=L;queueSave()}
+/* 오래된 되돌리기 기록부터 타일을 압축해 둔다 */
+function slim(){const S=new Set();for(const d of[...hist,...redo,doc])for(const i of d.items)if(i.type==='ink')for(const t of Object.values(i.tiles))if(t.c){S.delete(t);S.add(t)}let n=S.size-64;for(const t of S){if(n--<=0)break;t.pack()}}
+const plainDoc=d=>({...d,items:d.items.map(i=>i.type==='ink'?{...i,tiles:Object.fromEntries(Object.entries(i.tiles).map(([k,t])=>[k,t.url]))}:i)});
+/* 예전 버전의 선(stroke)을 그림으로 옮긴다. 연결선이 붙어 있던 선은 따로 둬서 연결이 유지된다 */
+function toInk(its,bg){const tied=new Set(its.filter(i=>i.type==='link').flatMap(i=>[i.from.id,i.to.id]).filter(Boolean)),out=[],tail={},was=night;night=isDark(bg);
+  for(const i of its){if(i.type!=='stroke'){out.push(i);tail[i.layer]=null;continue}const q=inkScale(i),solo=tied.has(i.id),key=solo?'':[!!i.hidden,!!i.locked,q].join();let t=tail[i.layer];
+    if(!t||!key||t.key!==key){const o=newInk(i.layer,q);if(solo){o.id=i.id;o.solo=true}for(const k of['hidden','locked','name'])if(i[k])o[k]=i[k];t=tail[i.layer]={key,n:out.length,own:new Set()};out.push(o)}else delete out[t.n].name;
+    out[t.n]=inkStroke(out[t.n],i,t.own)}night=was;return out}
+
 /* ---------- 문서 ---------- */
 const newDoc=(name='새 보드')=>{const l=uid();return{id:uid(),name,bg:{type:'grid',size:28,paper:'#ffffff',ink:'#a9a3dc',snap:false},view:{x:0,y:0,z:1},layers:[{id:l,name:'레이어 1',visible:true,locked:false,opacity:1}],active:l,items:[],spots:[]}};
 let doc=newDoc(),sel=new Set(),tool='select',hist=[],redo=[],lastKey='',lastT=0,edit=null,W=1,H=1,dpr=1,live=null,box=null,hover=null,eraseAt=null;
@@ -273,9 +336,11 @@ function clean(r){
     else if(i.type==='shape')Object.assign(o,{kind:i.kind==='ellipse'?'ellipse':'rect',x:num(i.x,0),y:num(i.y,0),w:num(i.w,10,1),h:num(i.h,10,1),color:c,width:w,fill:col(i.fill,'')});
     else if(i.type==='image'&&/^(data:image\/|https:\/\/)/.test(i.src))Object.assign(o,{x:num(i.x,0),y:num(i.y,0),w:num(i.w,100,1),h:num(i.h,100,1),src:i.src});
     else if(i.type==='link')Object.assign(o,{from:end(i.from),to:end(i.to),color:c,width:w,dash:dsh(i.dash),arrow:['none','end','both','dot'].includes(i.arrow)?i.arrow:'end',route:['straight','curve','elbow'].includes(i.route)?i.route:'curve'});
+    else if(i.type==='ink'&&i.tiles&&typeof i.tiles==='object'){const tiles={};for(const[k,t]of Object.entries(i.tiles).slice(0,20000))if(/^-?\d{1,7},-?\d{1,7}$/.test(k)){if(t instanceof Tile)tiles[k]=t;else if(/^data:image\/(png|webp);base64,/.test(t))tiles[k]=new Tile(null,t)}if(!Object.keys(tiles).length)continue;Object.assign(o,{x:num(i.x,0),y:num(i.y,0),s:num(i.s,1,1e-3,1e5),tiles});if(i.solo)o.solo=true;if(i.cut)o.cut=true}
     else continue;if(i.dash&&i.type!=='link'&&i.type!=='text')o.dash=dsh(i.dash);if(i.name)o.name=String(i.name).slice(0,60);if(i.hidden)o.hidden=true;if(i.locked)o.locked=true;its.push(o)}
   const ok=new Set(its.filter(i=>i.type!=='link').map(i=>i.id));
   d.items=its.filter(i=>i.type!=='link'||[i.from,i.to].every(e=>!e.id||ok.has(e.id)));
+  if(d.items.some(i=>i.type==='stroke'))d.items=toInk(d.items,d.bg);
   return d}
 
 /* 항목은 고치지 않고 새로 만들어 바꾸므로, 되돌리기는 배열 참조만 보관한다 */
@@ -315,6 +380,7 @@ function layout(i){let r=lay.get(i);if(r)return r;
 function bounds(i){if(i.type==='link'){return ptsBox(linkPts(i),i.width/2+4)}
   let b=bnd.get(i);if(b)return b;
   if(i.type==='stroke')b=ptsBox(i.pts,i.width/2);
+  else if(i.type==='ink'){b=inkBounds(i);if(!Object.values(i.tiles).every(t=>t.ok))return b}
   else if(i.type==='text'){const l=layout(i);b={x:i.x,y:i.y,w:l.w,h:l.h}}
   else b={x:i.x,y:i.y,w:i.w,h:i.h};
   bnd.set(i,b);return b}
@@ -338,7 +404,7 @@ function strokePath(i){let p=paths.get(i);if(p)return p;p=new Path2D();const a=i
   paths.set(i,p);return p}
 function segD(px,py,a,b,c,d){const x=c-a,y=d-b,t=clamp(((px-a)*x+(py-b)*y)/(x*x+y*y||1),0,1);return Math.hypot(px-a-x*t,py-b-y*t)}
 function nearPts(p,x,y,r){if(p.length===2)return Math.hypot(p[0]-x,p[1]-y)<=r;for(let k=0;k+3<p.length;k+=2)if(segD(x,y,p[k],p[k+1],p[k+2],p[k+3])<=r)return true;return false}
-function hit(i,x,y,tol,loose){if(i.type==='link')return nearPts(linkPts(i),x,y,i.width/2+tol);
+function hit(i,x,y,tol,loose){if(i.type==='ink'&&!(loose&&i.solo))return!loose&&inkHit(i,x,y,tol);if(i.type==='link')return nearPts(linkPts(i),x,y,i.width/2+tol);
   const b=bounds(i);if(x<b.x-tol||y<b.y-tol||x>b.x+b.w+tol||y>b.y+b.h+tol)return false;
   if(i.type==='stroke'&&!loose)return nearPts(i.pts,x,y,i.width/2+tol);
   if(i.type==='shape'&&!loose&&!i.fill){const[mx,my]=mid(b);if(i.kind==='ellipse'){const q=Math.hypot((x-mx)/(b.w/2||1),(y-my)/(b.h/2||1));return Math.abs(q-1)*Math.min(b.w,b.h)/2<=tol+i.width}
@@ -372,7 +438,7 @@ const isDark=b=>{const n=parseInt(b.paper.slice(1),16);return(n>>16)*.3+(n>>8&25
 let night=false;const ink=i=>night&&i.color===INKS[0]&&!(i.type==='text'&&i.fill)?'#f6f1fa':i.color;
 const dashes=i=>i.dash==='dot'?[.01,i.width*2+2]:i.dash?[i.width*2+4,i.width*2.4+4]:[];
 const linePath=i=>strokePath(plain.get(i)||(plain.set(i,{...i,pr:null}),plain.get(i))),plain=new WeakMap();
-function paint(c,i){const co=ink(i);
+function paint(c,i){if(i.type==='ink')return inkPaint(c,i);const co=ink(i);
   if(i.type==='stroke'){c.globalAlpha=i.mark?.45:1;c.lineCap=c.lineJoin='round';if(i.pr&&!i.dash){c.fillStyle=co;c.fill(strokePath(i))}else{c.strokeStyle=co;c.lineWidth=i.width;c.setLineDash(dashes(i));c.stroke(i.pr?linePath(i):strokePath(i));c.setLineDash([])}c.globalAlpha=1}
   else if(i.type==='text'){const l=layout(i);if(i.fill){c.save();c.shadowColor='#1b142040';c.shadowBlur=10;c.shadowOffsetY=3;c.fillStyle=i.fill;c.beginPath();c.roundRect(i.x,i.y,l.w,l.h,Math.min(6,i.size/3));c.fill();c.restore()}
     c.font=fontOf(i);c.fillStyle=co;c.textBaseline='middle';l.lines.forEach((t,n)=>c.fillText(t,i.x+l.pad,i.y+l.pad+(n+.5)*l.lh))}
@@ -391,7 +457,7 @@ function scene(c,w,hh,r,v,d,extra){ /* w,hh: CSS px, r: 배율 */
   const T=t=>t.setTransform(r*v.z,0,0,r*v.z,r*(w/2-v.x*v.z),r*(hh/2-v.y*v.z)),x0=v.x-w/2/v.z,y0=v.y-hh/2/v.z,x1=x0+w/v.z,y1=y0+hh/v.z;
   for(const l of d.layers){if(!l.visible||!l.opacity)continue;let t=c;
     if(l.opacity<1){tmp.width=c.canvas.width;tmp.height=c.canvas.height;t=tmp.getContext('2d')}T(t);
-    for(const i of d.items){if(i.layer!==l.id||i.hidden||edit?.id===i.id)continue;const b=bounds(i);if(b.x>x1+20||b.y>y1+20||b.x+b.w<x0-20||b.y+b.h<y0-20)continue;paint(t,i)}
+    for(const i of d.items){if(i.layer!==l.id||i.hidden||edit?.id===i.id)continue;if(i.type==='ink'){inkPaint(t,i);continue}const b=bounds(i);if(b.x>x1+20||b.y>y1+20||b.x+b.w<x0-20||b.y+b.h<y0-20)continue;paint(t,i)}
     if(extra&&l.id===d.active)paint(t,extra);
     if(t!==c){c.setTransform(1,0,0,1,0,0);c.globalAlpha=l.opacity;c.drawImage(tmp,0,0);c.globalAlpha=1}}
   T(c)}
@@ -425,7 +491,7 @@ const mapEnd=(e,f)=>{if(e.id)return e;const[x,y]=f(e.x,e.y);return{x,y}};
 function xform(i,f,s=1,sx=s,sy=s){
   if(i.type==='stroke'){const p=[];for(let k=0;k<i.pts.length;k+=2)p.push(...f(i.pts[k],i.pts[k+1]));return{...i,pts:p,width:i.width*s}}
   if(i.type==='link')return{...i,from:mapEnd(i.from,f),to:mapEnd(i.to,f)};
-  const[x,y]=f(i.x,i.y);if(i.type==='text')return{...i,x,y,w:i.w*s,size:i.size*s};return{...i,x,y,w:i.w*sx,h:i.h*sy}}
+  const[x,y]=f(i.x,i.y);if(i.type==='ink')return{...i,x,y,s:i.s*s};if(i.type==='text')return{...i,x,y,w:i.w*s,size:i.size*s};return{...i,x,y,w:i.w*sx,h:i.h*sy}}
 const shift=(i,dx,dy)=>xform(i,(x,y)=>[x+dx,y+dy]);
 const grid=v=>doc.bg.snap?Math.round(v/doc.bg.size)*doc.bg.size:v;
 function clones(its,dx,dy,toActive){const m=new Map(its.map(i=>[i.id,uid()])),ls=new Set(doc.layers.filter(l=>l.visible&&!l.locked).map(l=>l.id));
@@ -434,17 +500,10 @@ function clones(its,dx,dy,toActive){const m=new Map(its.map(i=>[i.id,uid()])),ls
     return shift(n,dx,dy)}).filter(Boolean)}
 function insert(its,dx,dy,toActive){if(!its.length||((toActive||its.some(i=>!usable(i)))&&!canDraw()))return;const n=clones(its,dx,dy,toActive);setTool('select');add(...n);sel=new Set(n.map(i=>i.id));ui()}
 function order(front){change(()=>{const a=doc.items.filter(i=>sel.has(i.id)),b=doc.items.filter(i=>!sel.has(i.id));doc.items=front?[...b,...a]:[...a,...b]})}
-/* 선을 잇는 간격을 고르게 만든 뒤 지우개에 닿은 부분만 잘라낸다 */
-function eraseLine(x0,y0,x1,y1){const r=opts.eraser.width/2/doc.view.z;let any=false;const out=[];
-  for(const i of doc.items){if(!usable(i)||(i.type!=='stroke'&&i.type!=='link')){out.push(i);continue}
-    const R=r+(i.type==='stroke'?i.width*.35:2),bb=bounds(i);
-    if(bb.x>Math.max(x0,x1)+R||bb.y>Math.max(y0,y1)+R||bb.x+bb.w<Math.min(x0,x1)-R||bb.y+bb.h<Math.min(y0,y1)-R){out.push(i);continue}
-    const src=i.type==='link'?linkPts(i):i.pts,p=[],q=[],st=Math.max(.5,R/4);
-    for(let k=0;k<src.length;k+=2){if(k){const a=src[k-2],b=src[k-1],d=Math.hypot(src[k]-a,src[k+1]-b),n=Math.min(400,Math.floor(d/st));for(let m=1;m<n;m++){p.push(a+(src[k]-a)*m/n,b+(src[k+1]-b)*m/n);if(i.pr)q.push(i.pr[k/2-1]+(i.pr[k/2]-i.pr[k/2-1])*m/n)}}p.push(src[k],src[k+1]);if(i.pr)q.push(i.pr[k/2])}
-    const runs=[];let cur=null,cut=false;for(let k=0;k<p.length;k+=2){if(segD(p[k],p[k+1],x0,y0,x1,y1)<=R){cut=true;cur=null}else{if(!cur)runs.push(cur={pts:[],pr:[]});cur.pts.push(p[k],p[k+1]);if(i.pr)cur.pr.push(q[k/2])}}
-    if(!cut){out.push(i);continue}any=true;if(i.type==='link')continue;
-    for(const u of runs)if(u.pts.length>2)out.push({...i,id:uid(),pts:thin(u.pts,i.pr?0:.15),...(i.pr?{pr:u.pr}:{})})}
-  if(any){const ids=new Set(out.map(i=>i.id));doc.items=out.filter(i=>i.type!=='link'||[i.from,i.to].every(e=>!e.id||ids.has(e.id)))}}
+/* 지금 레이어의 그림에서 닿은 픽셀만 지운다 */
+function eraseLine(own,x0,y0,x1,y1){const R=opts.eraser.width/2/doc.view.z;doc.items=doc.items.map(i=>{if(i.type!=='ink'||i.layer!==doc.active||!usable(i))return i;const k=[...touch([x0,y0,x1,y1],R,i)].filter(k=>i.tiles[k]);
+    return k.length?inkDraw(i,k,c=>{c.globalCompositeOperation='destination-out';c.lineCap='round';c.lineWidth=R*2;c.beginPath();c.moveTo(x0,y0);c.lineTo(x1,y1+(x0===x1&&y0===y1?.001:0));c.stroke()},own,true):i})}
+function eraseEnd(base){if(doc.items===base.items||doc.items.every((i,n)=>i===base.items[n])){doc.items=base.items;return}const L=doc.items.map((i,n)=>i===base.items[n]?i:inkTrim(i)).filter(Boolean),ids=new Set(L.map(i=>i.id));doc.items=L.filter(i=>i.type!=='link'||[i.from,i.to].every(e=>!e.id||ids.has(e.id)));push(base)}
 function thin(p,eps){if(!eps||p.length<6)return p;const keep=new Set([0,p.length-2]),st=[[0,p.length-2]];while(st.length){const[a,b]=st.pop();let m=0,w=0;for(let k=a+2;k<b;k+=2){const d=segD(p[k],p[k+1],p[a],p[a+1],p[b],p[b+1]);if(d>m){m=d;w=k}}if(m>eps){keep.add(w);st.push([a,w],[w,b])}}const o=[];for(let k=0;k<p.length;k+=2)if(keep.has(k))o.push(p[k],p[k+1]);return o}
 
 /* ---------- 글 편집 ---------- */
@@ -475,11 +534,11 @@ function start(s,e){const[x,y]=toW(...s),tol=(e.pointerType==='touch'?12:5)/doc.
   const restore=()=>{Object.assign(doc,base);live=box=hover=eraseAt=null};
   if(tool==='hand'||space||e.button===1||(e.pointerType==='touch'&&penSeen&&['pen','marker','eraser'].includes(tool)))return panG(s);
   if(e.button)return null;
-  if(tool==='pen'||tool==='marker'){if(!canDraw())return null;const o=opts[tool],pr=e.pointerType==='pen'&&tool==='pen'&&!o.dash?[e.pressure||.5]:null;let pts=[x,y];
+  if(tool==='pen'||tool==='marker'){if(!canDraw()||!inkLoaded(doc.items.filter(i=>i.layer===doc.active)))return null;const o=opts[tool],pr=e.pointerType==='pen'&&tool==='pen'&&!o.dash?[e.pressure||.5]:null;let pts=[x,y];
     const mk=()=>live={type:'stroke',color:o.color,width:o.width,mark:tool==='marker',pts,...(o.dash?{dash:o.dash}:{}),...(pr?{pr:pr.slice()}:{})};mk();
     return{move(p,e){if(e.shiftKey&&!pr)pts=[x,y,...toW(...p)];else for(const q of e.getCoalescedEvents?.().length?e.getCoalescedEvents():[e]){const w=toW(...at(q)),n=pts.length;if(Math.hypot(w[0]-pts[n-2],w[1]-pts[n-1])*doc.view.z<1.2)continue;pts.push(...w);pr?.push(q.pressure||.5)}mk();redraw()},
-      up(){const l=live;live=null;add({...l,id:uid(),layer:doc.active,pts:thin(l.pts,pr?0:.35/doc.view.z).map(v=>Math.round(v*100)/100)})},cancel:restore}}
-  if(tool==='eraser'){let a=x,b=y;eraseAt=s;eraseLine(x,y,x,y);redraw();return{move(p){const w=toW(...p);eraseAt=p;eraseLine(a,b,...w);[a,b]=w;redraw()},up(){eraseAt=null;push(base);prune()},cancel:restore}}
+      up(){const l=live;live=null;inkAdd({...l,pts:pr?l.pts:thin(l.pts,.2/doc.view.z)})},cancel:restore}}
+  if(tool==='eraser'){if(!canDraw())return null;const mine=doc.items.filter(i=>i.layer===doc.active&&i.type==='ink'&&usable(i));if(!mine.length){toast(`'${layerOf({layer:doc.active}).name}' 레이어에는 지울 그림이 없어요`);return null}if(!inkLoaded(mine))return null;let a=x,b=y;const own=new Set();eraseAt=s;eraseLine(own,x,y,x,y);redraw();return{move(p){const w=toW(...p);eraseAt=p;eraseLine(own,a,b,...w);[a,b]=w;redraw()},up(){eraseAt=null;eraseEnd(base);prune()},cancel:restore}}
   if(tool==='text'||tool==='note'){const k=tool;return{move(){},up(){const i=pick(x,y,tol);if(i?.type==='text'){sel=new Set([i.id]);openEd(i)}else openEd(null,grid(x),grid(y-(k==='text'?opts.text.size*.7:0)),k)}}}
   if(tool==='symbol')return{move(){},up(){if(!canDraw())return;const o=opts.symbol,i={type:'text',id:uid(),layer:doc.active,text:o.ch+'\ufe0e',size:o.size,color:o.color,font:'sans',bold:false,fill:'',w:0,x:0,y:0},l=layout(i);add({...i,x:grid(x)-l.w/2,y:grid(y)-l.h/2})}};
   if(tool==='shape'){if(!canDraw())return null;const a=grid(x),b=grid(y);let r=null;return{move(p,e){let[c,d]=toW(...p);c=grid(c);d=grid(d);if(e.shiftKey){const m=Math.max(Math.abs(c-a),Math.abs(d-b));c=a+m*(c<a?-1:1);d=b+m*(d<b?-1:1)}r={x:Math.min(a,c),y:Math.min(b,d),w:Math.abs(c-a),h:Math.abs(d-b)};live={type:'shape',...opts.shape,...r};redraw()},
@@ -502,7 +561,8 @@ function start(s,e){const[x,y]=toW(...s),tol=(e.pointerType==='touch'?12:5)/doc.
     const ids=new Set(sel),b=selBox();let moved=false;return{move(p){if(!moved&&Math.hypot(p[0]-s[0],p[1]-s[1])<4)return;moved=true;const w=toW(...p);let dx=w[0]-x,dy=w[1]-y;if(doc.bg.snap){dx=grid(b.x+dx)-b.x;dy=grid(b.y+dy)-b.y}doc.items=base.items;replace(ids,i=>shift(i,dx,dy));redraw()},
       up(){if(moved)push(base);else if(was&&!add0&&sel.size>1){sel=new Set([i.id]);ui()}},cancel:restore}}
   const keep=add0?new Set(sel):new Set();sel=keep;ui();
-  return{move(p){box=[Math.min(s[0],p[0]),Math.min(s[1],p[1]),Math.abs(p[0]-s[0]),Math.abs(p[1]-s[1])];const[a,b]=toW(box[0],box[1]),c=a+box[2]/doc.view.z,d=b+box[3]/doc.view.z;sel=new Set(keep);for(const i of doc.items)if(usable(i)){const q=bounds(i);if(q.x<c&&q.y<d&&q.x+q.w>a&&q.y+q.h>b)sel.add(i.id)}redraw()},up(){box=null;ui()},cancel:restore}}
+  return{move(p){box=[Math.min(s[0],p[0]),Math.min(s[1],p[1]),Math.abs(p[0]-s[0]),Math.abs(p[1]-s[1])];const[a,b]=toW(box[0],box[1]),c=a+box[2]/doc.view.z,d=b+box[3]/doc.view.z;sel=new Set(keep);for(const i of doc.items)if(usable(i)&&i.type!=='ink'){const q=bounds(i);if(q.x<c&&q.y<d&&q.x+q.w>a&&q.y+q.h>b)sel.add(i.id)}redraw()},up(){if(box&&(box[2]>3||box[3]>3)){const[a,b]=toW(box[0],box[1]),B={x:a,y:b,w:box[2]/doc.view.z,h:box[3]/doc.view.z},L=[];let split=false;
+      for(const i of doc.items){if(i.type!=='ink'||!usable(i)||sel.has(i.id)||!cross(bounds(i),B)||!inkLoaded([i])){L.push(i);continue}const q=bounds(i);if(i.solo||(q.x>=B.x&&q.y>=B.y&&q.x+q.w<=B.x+B.w&&q.y+q.h<=B.y+B.h)){L.push(i);sel.add(i.id);continue}const[r0,c0]=inkCut(i,B);if(!c0){L.push(i);continue}if(!r0){L.push(i);sel.add(i.id);continue}L.push(r0,c0);sel.add(c0.id);split=true}if(split)doc.items=L}box=null;ui()},cancel:restore}}
 cv.addEventListener('pointerdown',e=>{const had=swallow===e;closePop();D.activeElement?.blur?.();const p=at(e);if(e.pointerType==='pen')penSeen=true;
   try{cv.setPointerCapture(e.pointerId)}catch{}ptr.set(e.pointerId,p);
   if(edit){endEdit();return}
@@ -564,7 +624,7 @@ async function linkImage(id,mid){const o=byId(id),u=o?.type==='text'?imgLink(o.t
   const k=Math.min(1,360/Math.max(q.w,q.hh)),w=q.w*k,hh=q.hh*k;change(()=>replace(new Set([id]),i=>({type:'image',id,layer:i.layer,src:q.src,w,h:hh,x:mid?mid[0]-w/2:i.x,y:mid?mid[1]-hh/2:i.y})));ui();
   toast(remote(q.src)?'원본 사이트가 복사를 막아서 링크로 연결했어요. 인터넷이 있을 때만 보여요':'링크를 이미지로 바꿨어요')}
 const same=d=>JSON.stringify([d.name,d.bg,d.layers,d.items,d.spots.map(q=>[q.name,q.x,q.y,q.z])]);
-async function openFile(f){try{let raw;try{raw=JSON.parse(await f.text())}catch{throw Error('이 사이트에서 만든 보드 파일이 아니에요')}const d=clean(raw);endEdit();await save();
+async function openFile(f){try{let raw;try{raw=JSON.parse(await f.text())}catch{throw Error('이 사이트에서 만든 보드 파일이 아니에요')}const d=clean(raw);await inkReady(d.items);endEdit();await save();
     const old=doc.id===d.id?doc:(await db('get',d.id).catch(()=>null))?.doc;const twin=old&&same(clean({app:'moboard',...old}))===same(d);
     if(old&&!twin)d.id=uid();open(d);await save();toast(old&&!twin?`'${d.name}'을(를) 열었어요. 저장된 보드와 달라서 따로 보관했어요`:`'${d.name}'을(를) 그대로 불러왔어요`)}catch(e){toast(e.message||'파일을 열 수 없어요')}}
 async function takeFiles(fs,x,y){const im=fs.filter(f=>f.type.startsWith('image/')),bo=fs.filter(f=>/\.json$/i.test(f.name)||f.type==='application/json');if(bo.length){for(const f of bo)await openFile(f)}else if(im.length){if(gal){await newBoard();x=y=0}await addImages(im,x,y)}else toast('이미지나 보드 파일(.json)을 놓아 주세요')}
@@ -579,7 +639,7 @@ const fname=(n=doc.name)=>(n.replace(/[\\/:*?"<>|\n]+/g,' ').trim()||'보드');
 const boardBlob=d=>new Blob([JSON.stringify({app:'moboard',version:1,...d})],{type:'application/json'});
 function exportBoard(){endEdit();closePop();deliver(fname()+'.freebord.json',boardBlob(doc))}
 async function exportPNG(){endEdit();closePop();const vis=doc.items.filter(i=>shown(i)),b=union(vis);if(!b)return toast('보드가 비어 있어요');
-  await Promise.all(vis.filter(i=>i.type==='image').map(i=>img(i.src).decode().catch(()=>{})));
+  await inkReady(vis);await Promise.all(vis.filter(i=>i.type==='image').map(i=>img(i.src).decode().catch(()=>{})));
   const w=b.w+80,hh=b.h+80,r=Math.min(2,8000/Math.max(w,hh),Math.sqrt(4e7/(w*hh))),c=h('canvas',{width:Math.ceil(w*r),height:Math.ceil(hh*r)});baking=true;try{scene(c.getContext('2d'),w,hh,r,{x:b.x+b.w/2,y:b.y+b.h/2,z:1},doc)}finally{baking=false}const miss=vis.filter(i=>i.type==='image'&&remote(i.src)).length;
   c.toBlob(x=>x?deliver(fname()+'.png',x).then(()=>{if(miss)toast(`링크로 연결된 이미지 ${miss}개는 그림에서 빠졌어요`)}):toast('그림이 너무 커서 만들지 못했어요'),'image/png')}
 
@@ -591,7 +651,7 @@ function status(t){label($('bSave'),'save',t,t+' (Ctrl+S)')}
 function queueSave(){dirty=true;ver++;if(saveOK)status('저장 중');clearTimeout(st);st=setTimeout(()=>save(),500)}
 function thumb(){const c=h('canvas',{width:480,height:308}),b=union(doc.items.filter(i=>shown(i)))||{x:-250,y:-160,w:500,h:320},z=Math.min(480/(b.w+60),308/(b.h+60),1);try{baking=true;scene(c.getContext('2d'),480,308,1,{x:b.x+b.w/2,y:b.y+b.h/2,z},doc);return c.toDataURL('image/jpeg',.8)}catch{return''}finally{baking=false}}
 async function save(loud){clearTimeout(st);if(!dirty&&!loud)return;const v=ver;
-  try{await db('put',{id:doc.id,name:doc.name,updated:Date.now(),thumb:thumb(),doc:{...doc}});if(v===ver)dirty=false;saveOK=true;status(dirty?'저장 중':'저장됨');try{localStorage.setItem('moboard-last',doc.id)}catch{}if(loud)toast('이 브라우저에 저장했어요')}
+  try{await db('put',{id:doc.id,name:doc.name,updated:Date.now(),thumb:thumb(),doc:plainDoc(doc)});slim();if(v===ver)dirty=false;saveOK=true;status(dirty?'저장 중':'저장됨');try{localStorage.setItem('moboard-last',doc.id)}catch{}if(loud)toast('이 브라우저에 저장했어요')}
   catch(e){saveOK=false;status('저장 안 됨');if(loud||!save.warned){save.warned=1;toast('이 화면에서는 저장이 막혀 있어요. 내보내기로 파일을 보관해 주세요')}}}
 function changed(){queueSave();redraw();$('bUndo').disabled=!hist.length;$('bRedo').disabled=!redo.length;layerUI()}
 function open(d){load(d);closeLib()}
@@ -645,8 +705,8 @@ function mbar(){if(!M)return;const lay=!$('layers').hidden,T=['text','note','sym
 function morePop(){endEdit();const big=(i,t,f)=>{const b=h('button',{className:'big',onclick(){closePop();f()}},t);b.prepend(icon(i));return b};
   popup($('bMore'),h('h2',{},'메뉴'),big('spot','위치 이동',()=>spotsPop()),big('paper','보드 배경 바꾸기',paperPop),big('out','보드 파일로 내보내기 (.json)',exportBoard),big('pic','그림으로 내보내기 (.png)',exportPNG),big('file','보드 파일 열기',()=>$('fBoard').click()),big('save',saveOK?(dirty?'지금 저장':'지금 저장 (저장됨)'):'저장 다시 시도',()=>save(true)))}
 function setMode(v){if(v===M)return;endEdit();closePop();M=v;multi=false;document.documentElement.classList.toggle('m',v);showL(!v&&Wn.innerWidth>900);if(M&&tool==='hand')tool='select';size();ui();if(gal)drawLib()}
-function ui(){if(!sel.size)multi=false;mbar();for(const[t]of TOOLS)$('t-'+t).setAttribute('aria-pressed',String(tool===t));cur();opbar();layerUI();redraw()}
-const PROPS={stroke:['color','width','dash'],text:['color','fill','size','font','bold'],shape:['kind','color','fill','width','dash'],link:['color','width','dash','route','arrow'],image:[]};
+function ui(){if(!g)settle();if(!sel.size)multi=false;mbar();for(const[t]of TOOLS)$('t-'+t).setAttribute('aria-pressed',String(tool===t));cur();opbar();layerUI();redraw()}
+const PROPS={stroke:['color','width','dash'],text:['color','fill','size','font','bold'],shape:['kind','color','fill','width','dash'],link:['color','width','dash','route','arrow'],image:[],ink:[]};
 const TPROPS={pen:['color','width','dash'],marker:['mcolor','width'],eraser:['width'],text:['color','fill','size','font','bold'],note:['color','fill','size','font','bold'],symbol:['sym','color','size'],shape:['kind','color','fill','width','dash'],link:['color','width','dash','route','arrow']};
 const BOX=['width','size','dash','route','arrow'];
 const dashIcon=v=>{const e=icon('dashl'),p=e.firstChild;e.setAttribute('viewBox','0 8 24 8');if(v==='dot'){p.setAttribute('stroke-dasharray','.1 5');p.setAttribute('stroke-width','3')}else if(v)p.setAttribute('stroke-dasharray','5 4.500');return e};
@@ -687,13 +747,13 @@ function mopts(o,keys,val,C,bySel,s){const lay=!$('layers').hidden,rows=()=>keys
   const x=o.scrollLeft;o.replaceChildren(...kids);o.scrollLeft=x}
 let lastTapId='',lastTapT=0;const dbl=(e,id)=>{const n=performance.now(),r=e.detail===2||(M&&lastTapId===id&&n-lastTapT<380);lastTapId=id;lastTapT=n;return r};
 let naming=null,seen='';const moreL=new Map();
-const nameOf=i=>i.name||(i.type==='text'?i.text.replace(/\ufe0e/g,'').trim().split('\n')[0].slice(0,40)||'텍스트':i.type==='stroke'?(i.mark?'형광펜':'펜 선'):i.type==='shape'?(i.kind==='ellipse'?'원':'네모'):i.type==='image'?'이미지':'연결선');
+const nameOf=i=>i.name||(i.type==='text'?i.text.replace(/\ufe0e/g,'').trim().split('\n')[0].slice(0,40)||'텍스트':i.type==='ink'?'그림':i.type==='shape'?(i.kind==='ellipse'?'원':'네모'):i.type==='image'?'이미지':'연결선');
 const minis=new WeakMap();
 function mini(i){if(i.type==='link'){const e=h('span',{className:'th',style:'color:var(--dim)'},icon('link'));return e}
   const old=minis.get(i);if(old?.paper===doc.bg.paper)return old.c;const c=h('canvas',{className:'th',width:56,height:56}),x=c.getContext('2d'),b=bounds(i),z=Math.min(48/Math.max(b.w,1),48/Math.max(b.h,1));
   night=isDark(doc.bg);x.fillStyle=doc.bg.paper;x.fillRect(0,0,56,56);x.setTransform(z,0,0,z,28-(b.x+b.w/2)*z,28-(b.y+b.h/2)*z);
-  paint(x,i.type==='stroke'&&!i.pr?{...i,width:Math.max(i.width,3/z)}:i.type==='shape'?{...i,width:Math.max(i.width,2.5/z)}:i);
-  if(i.type!=='image'||img(i.src).complete)minis.set(i,{c,paper:doc.bg.paper});return c}
+  paint(x,i.type==='shape'?{...i,width:Math.max(i.width,2.5/z)}:i);
+  if(i.type==='ink'?Object.values(i.tiles).every(t=>t.ok):i.type!=='image'||img(i.src).complete)minis.set(i,{c,paper:doc.bg.paper});return c}
 /* 목록에서 끌어 순서와 레이어 바꾸기 */
 {const L=$('ll');let d=null;const wipe=()=>L.querySelectorAll('.up,.dn,.in,.mv').forEach(e=>e.classList.remove('up','dn','in','mv'));
   L.addEventListener('pointerdown',e=>{const li=e.target.closest('li[data-l]');if(!li||e.button||(e.pointerType==='touch'&&!e.target.closest('.grip'))||e.target.tagName==='INPUT'||(e.target.closest('button')&&!e.target.closest('.nm')))return;d={l:li.dataset.l,i:li.dataset.i,x:e.clientX,y:e.clientY,on:false}});
@@ -765,13 +825,15 @@ const keepShelf=()=>{shelf=shelf.filter(e=>typeof e==='string'||e.ids.length);tr
 const stackOf=k=>shelf.find(e=>typeof e!=='string'&&'s:'+e.s===k),idsOf=k=>stackOf(k)?.ids||[k];
 const pull=id=>{shelf=shelf.filter(e=>e!==id).map(e=>typeof e==='string'?e:{...e,ids:e.ids.filter(x=>x!==id)})};
 async function loadLib(){let all=[];try{all=(await db('getAll')).sort((a,b)=>b.updated-a.updated)}catch{}
-  if(!all.length)all=[{id:doc.id,name:doc.name,updated:Date.now(),thumb:thumb(),doc:{...doc}}];gal.all=new Map(all.map(r=>[r.id,r]));
+  if(!all.length)all=[{id:doc.id,name:doc.name,updated:Date.now(),thumb:thumb(),doc:plainDoc(doc)}];gal.all=new Map(all.map(r=>[r.id,r]));
   const seen=new Set(),ok=id=>gal.all.has(id)&&!seen.has(id)&&seen.add(id);shelf=shelf.map(e=>typeof e==='string'?(ok(e)?e:null):{...e,ids:e.ids.filter(ok)}).filter(Boolean);
   shelf=[...all.filter(r=>!seen.has(r.id)).map(r=>r.id),...shelf];keepShelf();if(gal.stack&&!stackOf(gal.stack))gal.stack=null}
 async function openLib(){if(gal)return;endEdit();closePop();gal={el:h('section',{id:'lib',ariaLabel:'라이브러리'}),all:new Map(),stack:null,pick:null,ren:null};const q=gal;await save();await loadLib();if(gal!==q)return;D.querySelector('header').hidden=true;main.append(q.el);drawLib()}
 function closeLib(){if(!gal)return;closePop();gal.el.remove();gal=null;D.querySelector('header').hidden=false}
+/* 선으로 된 예전 보드는 그림으로 바꾸기 전에 원본을 따로 남긴다 */
+const keepOld=r=>{if(!r.doc?.items?.some?.(i=>i?.type==='stroke'))return;const q=indexedDB.open('moboard-old',1);q.onupgradeneeded=()=>q.result.createObjectStore('boards',{keyPath:'id'});q.onsuccess=()=>{const t=q.result.transaction('boards','readwrite').objectStore('boards'),g=t.get(r.id);g.onsuccess=()=>{if(!g.result)t.put(r)}}};
 /* 저장된 보드를 고치지 않고 그대로 연다 */
-function show(r,f=open){f(clean({app:'moboard',...r.doc}));dirty=false;clearTimeout(st);status('저장됨');try{localStorage.setItem('moboard-last',r.id)}catch{}}
+function show(r,f=open){keepOld(r);f(clean({app:'moboard',...r.doc}));dirty=false;clearTimeout(st);status('저장됨');try{localStorage.setItem('moboard-last',r.id)}catch{}}
 const put=r=>db('put',r).catch(()=>toast('이 화면에서는 저장이 막혀 있어요'));
 async function newBoard(){const k=gal?.stack;await save();const d=newDoc();open(d);await save();if(k&&stackOf(k)){pull(d.id);stackOf(k).ids.unshift(d.id);keepShelf()}}
 async function libCopy(ids){for(const id of ids){const r=gal.all.get(id),n=uid(),name=(r.name+' 복사본').slice(0,80);await put({...r,id:n,name,updated:Date.now(),doc:{...r.doc,id:n,name}});shelf=shelf.flatMap(e=>e===id?[n,e]:typeof e==='string'?[e]:[{...e,ids:e.ids.flatMap(x=>x===id?[n,x]:[x])}])}
@@ -854,7 +916,7 @@ async function pinWeb(){if(Wn!==window){Wn.close();return}endEdit();closePop();l
 {const q=matchMedia('(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui)'),f=()=>{if(Wn===window)pinUI(q.matches&&'documentPictureInPicture'in window&&window===window.top,false)};q.addEventListener('change',f);f();$('bPin').onclick=pinWeb}
 
 /* ---------- 업데이트 알림 (공유 사이트에서만. BUILD는 build.py가 채운다) ---------- */
-const BUILD='f810d88cb4';
+const BUILD='89b28ed862';
 if(BUILD){let seenV=BUILD,lastC=Date.now(),busy=false;
   const check=async()=>{if(busy||Date.now()-lastC<30000)return;busy=true;lastC=Date.now();try{const n=await(await fetch('version.json',{cache:'no-store'})).json();
     if(n.v&&n.v!==seenV&&n.v!==BUILD&&(await(await fetch('./',{cache:'no-store'})).text()).includes("BUILD='"+n.v+"'")){seenV=n.v;$('updN').textContent=String(n.note||'').slice(0,120);$('upd').hidden=false}}catch{}busy=false};
@@ -865,8 +927,8 @@ if(BUILD){let seenV=BUILD,lastC=Date.now(),busy=false;
 new ResizeObserver(size).observe(main);D.fonts?.ready.then(()=>{lay=new WeakMap();bnd=new WeakMap();redraw()});
 showL(!M&&Wn.innerWidth>900);
 (async()=>{let r=null;try{const last=localStorage.getItem('moboard-last');r=last&&await db('get',last);if(!r)r=(await db('getAll')).sort((a,b)=>b.updated-a.updated)[0]}catch{}
-  size();if(r)try{open(clean({app:'moboard',...r.doc}));dirty=false;clearTimeout(st);status('저장됨');return}catch{}
-  open(sample());fit();try{navigator.storage?.persist?.()}catch{}})();
+  size();if(r)try{keepOld(r);open(clean({app:'moboard',...r.doc}));dirty=false;clearTimeout(st);status('저장됨');return}catch{}
+  open(clean({app:'moboard',...sample()}));fit();try{navigator.storage?.persist?.()}catch{}})();
 if('serviceWorker'in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 addEventListener('beforeinstallprompt',e=>{e.preventDefault();const b=$('bInstall');b.hidden=false;b.onclick=async()=>{b.hidden=true;await e.prompt()}});addEventListener('appinstalled',()=>{$('bInstall').hidden=true});
 (async()=>{const dk=await window.claude?.use?.('desktop').catch(()=>null);if(!dk)return;const b=$('bInstall');
