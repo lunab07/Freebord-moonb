@@ -568,6 +568,8 @@ function clones(its,dx,dy,toActive){const m=new Map(its.map(i=>[i.id,uid()])),ls
   return its.map(i=>{let n={...i,id:m.get(i.id),layer:!toActive&&ls.has(i.layer)?i.layer:doc.active};
     if(i.type==='link'){const e=(q,k)=>{if(!q.id)return q;if(m.has(q.id))return{id:m.get(q.id)};if(byId(q.id))return q;return null};n.from=e(i.from);n.to=e(i.to);if(!n.from||!n.to)return null}
     return shift(n,dx,dy)}).filter(Boolean)}
+/* 복제는 원래 자리에 겹쳐 놓는다. 겹치면 안 보이니 알려 준다 */
+function twin(){const n=doc.items.length;insert(selected(),0,0);if(doc.items.length>n)toast('같은 자리에 복제했어요. 끌어서 옮기세요')}
 function insert(its,dx,dy,toActive){if(!its.length||((toActive||its.some(i=>!usable(i)))&&!canDraw()))return;const n=clones(its,dx,dy,toActive);setTool('select');add(...n);sel=new Set(n.map(i=>i.id));ui()}
 function order(front){change(()=>{const a=doc.items.filter(i=>sel.has(i.id)),b=doc.items.filter(i=>!sel.has(i.id));doc.items=front?[...b,...a]:[...a,...b];
   const L=new Set(a.map(i=>i.layer)),mv=l=>l.free&&L.has(l.id);if(doc.layers.some(mv)){const root=nest(doc.layers),go=n=>{const x=n.kids.filter(c=>!c.kids&&mv(c)),y=n.kids.filter(c=>c.kids||!mv(c));n.kids=front?[...y,...x]:[...x,...y];n.kids.forEach(c=>c.kids&&go(c))};go(root);doc.layers=flatten(root)}})}
@@ -702,7 +704,7 @@ on('keydown',e=>{const m=e.ctrlKey||e.metaKey,c=e.code;
   if(e.key==='Alt'){e.preventDefault();alt=true;cur();return}
   if(gal){if(c==='Escape'&&!gal.drag&&!closePop()){if(gal.pick)gal.pick=null;else if(gal.stack)gal.stack=null;else return closeLib();drawLib()}return}
   if(c==='Space'){if(e.target.tagName!=='BUTTON'&&e.target.type!=='checkbox'){e.preventDefault();space=true;cur()}return}
-  if(m){const f={KeyZ:()=>e.shiftKey?step(redo,hist):step(hist,redo),KeyY:()=>step(redo,hist),KeyA:()=>{setTool('select');sel=new Set(doc.items.filter(usable).map(i=>i.id));ui()},KeyD:()=>insert(selected(),24,24),KeyJ:()=>insert(selected(),24,24),KeyG:()=>{if(e.repeat)return;if(!e.shiftKey)return makeGroup();const q=gsel||doc.layers.find(l=>l.id===doc.active)?.g?.id;q?ungroup(q):toast('풀 그룹이 없어요')},KeyE:()=>{if(!e.repeat&&!mergeDown())toast('바로 아래에 합칠 레이어가 없어요')},BracketRight:()=>nudge(gsel||doc.active,1),BracketLeft:()=>nudge(gsel||doc.active,-1),Digit0:()=>zoomAt(1),Equal:()=>zoomAt(doc.view.z*1.25),Minus:()=>zoomAt(doc.view.z/1.25)}[c];if(f){e.preventDefault();f()}return}
+  if(m){const f={KeyZ:()=>e.shiftKey?step(redo,hist):step(hist,redo),KeyY:()=>step(redo,hist),KeyA:()=>{setTool('select');sel=new Set(doc.items.filter(usable).map(i=>i.id));ui()},KeyD:()=>twin(),KeyJ:()=>twin(),KeyG:()=>{if(e.repeat)return;if(!e.shiftKey)return makeGroup();const q=gsel||doc.layers.find(l=>l.id===doc.active)?.g?.id;q?ungroup(q):toast('풀 그룹이 없어요')},KeyE:()=>{if(!e.repeat&&!mergeDown())toast('바로 아래에 합칠 레이어가 없어요')},BracketRight:()=>nudge(gsel||doc.active,1),BracketLeft:()=>nudge(gsel||doc.active,-1),Digit0:()=>zoomAt(1),Equal:()=>zoomAt(doc.view.z*1.25),Minus:()=>zoomAt(doc.view.z/1.25)}[c];if(f){e.preventDefault();f()}return}
   if(c==='Escape'){if(dip){g?.cancel?.();g=null;dip=false;cur()}else if(!closePop()){g?.cancel?.();g=null;sel.clear();setTool('select')}return}
   if((c==='Delete'||c==='Backspace')&&sel.size){e.preventDefault();removeIds(new Set(sel));return}
   if(c.startsWith('Arrow')&&sel.size&&e.target.type!=='range'){e.preventDefault();const n=doc.bg.snap?doc.bg.size:e.shiftKey?10:1,d={ArrowLeft:[-n,0],ArrowRight:[n,0],ArrowUp:[0,-n],ArrowDown:[0,n]}[c];change(()=>replace(sel,i=>shift(i,...d)),'nudge');return}
@@ -715,10 +717,10 @@ on('keydown',e=>{const m=e.ctrlKey||e.metaKey,c=e.code;
 on('keyup',e=>{if(e.code==='Space'){space=false;cur()}if(e.key==='Alt'){if(alt)e.preventDefault();alt=false;cur()}});on('blur',()=>{space=alt=false;cur()});
 const MARK='moboard-clip:';
 for(const k of['copy','cut'])on(k,e=>{if(typing(e)||gal||!sel.size)return;e.preventDefault();clip=MARK+JSON.stringify(selected());e.clipboardData.setData('text/plain',clip);if(k==='cut')removeIds(new Set(sel))});
-let pasteN=0;on('paste',e=>{if(typing(e)||gal)return;const d=e.clipboardData,f=[...d.files].filter(f=>f.type.startsWith('image/'));e.preventDefault();
+on('paste',e=>{if(typing(e)||gal)return;const d=e.clipboardData,f=[...d.files].filter(f=>f.type.startsWith('image/'));e.preventDefault();
   if(f.length)return addImages(f,doc.view.x,doc.view.y);const t=d.getData('text/plain');if(t)pasteText(t)});
 function pasteText(t,to){const X=to?to[0]:doc.view.x,Y=to?to[1]:doc.view.y;
-  if(t.startsWith(MARK)){try{const tmpd=clean({app:'moboard',layers:doc.layers,active:doc.active,items:[...doc.items.filter(i=>i.type!=='link').map(i=>i),...JSON.parse(t.slice(MARK.length)).map(i=>({...i,_c:1,id:'c:'+i.id,...(i.type==='link'?{from:i.from.id?{id:'c:'+i.from.id}:i.from,to:i.to.id?{id:'c:'+i.to.id}:i.to}:{})}))]});const its=tmpd.items.filter(i=>i.id.startsWith('c:')),n=24*(++pasteN%8||1),b=its.length&&union2(its);const seen=!to&&b&&Math.abs(b[0]-doc.view.x)<W/doc.view.z/2&&Math.abs(b[1]-doc.view.y)<H/doc.view.z/2;insert(its,seen?n:X-(b?.[0]||0),seen?n:Y-(b?.[1]||0))}catch(err){toast('붙여넣을 수 없는 내용이에요')}return}
+  if(t.startsWith(MARK)){try{const tmpd=clean({app:'moboard',layers:doc.layers,active:doc.active,items:[...doc.items.filter(i=>i.type!=='link').map(i=>i),...JSON.parse(t.slice(MARK.length)).map(i=>({...i,_c:1,id:'c:'+i.id,...(i.type==='link'?{from:i.from.id?{id:'c:'+i.from.id}:i.from,to:i.to.id?{id:'c:'+i.to.id}:i.to}:{})}))]});const its=tmpd.items.filter(i=>i.id.startsWith('c:')),b=its.length&&union2(its);const u=b&&union(its.filter(i=>i.type!=='link')),z=doc.view.z,seen=!b||(!to&&Math.abs(b[0]-doc.view.x)<W/z/2+u.w/2&&Math.abs(b[1]-doc.view.y)<H/z/2+u.h/2);const k=doc.items.length;insert(its,seen?0:X-(b?.[0]||0),seen?0:Y-(b?.[1]||0));if(seen&&doc.items.length>k)toast('같은 자리에 붙여넣었어요. 끌어서 옮기세요')}catch(err){toast('붙여넣을 수 없는 내용이에요')}return}
   if(canDraw()){const i={type:'text',id:uid(),layer:doc.active,...opts.text,text:t.slice(0,20000),w:t.length>40?420:0,x:to?X:X-150,y:to?Y:Y-40};setTool('select');add(i);sel=new Set([i.id]);ui();linkImage(i.id,[X,Y])}}
 const union2=its=>{const n=its.filter(i=>i.type!=='link');const b=n.length?union(n):null;return b?mid(b):null};
 
@@ -819,7 +821,7 @@ function itemMenu(e,row){const p=at(e),w=toW(...p),i=row||pick(...w,5/doc.view.z
   if(i&&!sel.has(i.id)){sel=new Set([i.id]);ui()}else if(!i&&!inside){sel.clear();ui();return ctxMenu(e,[['paste','여기에 붙여넣기',()=>pasteMenu(w),0,'Ctrl+V'],['select','모두 선택',()=>{sel=new Set(doc.items.filter(usable).map(i=>i.id));ui()},!doc.items.some(usable),'Ctrl+A'],['fit','전체 보기',fit,0,'Shift+1'],['paper','보드 배경 바꾸기',paperPop]])}
   const s=selected(),o=s.length===1?s[0]:null,all=(q)=>{change(()=>replace(new Set(sel),i=>({...i,...q})));prune();ui()},ext=o?.type==='image'&&({'image/jpeg':'jpg','image/svg+xml':'svg'}[o.src.slice(5,o.src.search(/[;,]/))]||o.src.slice(11,o.src.search(/[;,]/)));
   ctxMenu(e,[(o?.type==='text'||o?.type==='shape')&&['pen',o.type==='shape'&&!o.t?'글 넣기':'글 고치기',()=>openEd(o)],o?.type==='image'&&(remote(o.src)?['link','원본 이미지 열기',()=>window.open(o.src,'_blank','noopener')]:['pic','이미지 파일로 저장',()=>deliver((o.name||'이미지').replace(/[\\/:*?"<>|]+/g,' ')+'.'+ext,dataBlob(o.src))]),/text|image|shape/.test(o?.type)&&'-',
-    ['cut','잘라내기',()=>{copyMenu();removeIds(new Set(sel))},0,'Ctrl+X'],['copy','복사',()=>{copyMenu();toast('복사했어요')},0,'Ctrl+C'],['stack','복제',()=>insert(selected(),24,24),0,'Ctrl+D'],'-',
+    ['cut','잘라내기',()=>{copyMenu();removeIds(new Set(sel))},0,'Ctrl+X'],['copy','복사',()=>{copyMenu();toast('복사했어요')},0,'Ctrl+C'],['stack','복제',()=>twin(),0,'Ctrl+D'],'-',
     ['up','맨 앞으로',()=>order(true),0,']'],['down','맨 뒤로',()=>order(false),0,'['],s.some(i=>!isFree(i))&&['out','레이어 밖으로 꺼내기',outSel],s.every(isFree)&&['folder','그룹으로 묶기',makeGroup],doc.layers.some(l=>!l.free&&s.some(i=>i.layer!==l.id))&&['layers',s.every(isFree)?'레이어에 넣기':'다른 레이어로 옮기기',()=>ctxMenu(e,doc.layers.filter(l=>!l.free).reverse().map(l=>['layers',pathOf(l),()=>{change(()=>replace(new Set(sel),i=>({...i,layer:l.id})));prune();ui()},lockL(l)||s.every(i=>i.layer===l.id)]))],'-',
     ['lock','잠그기',()=>{all({locked:true});toast('잠갔어요. 레이어 목록의 자물쇠로 풀 수 있어요')}],['eyeoff','숨기기',()=>{all({hidden:true});toast('숨겼어요. 레이어 목록의 눈으로 다시 볼 수 있어요')}],['trash','삭제',()=>removeIds(new Set(sel)),0,'Delete']])}
 let clip='';function copyMenu(){clip=MARK+JSON.stringify(selected());navigator.clipboard?.writeText(clip).catch(()=>{})}
@@ -901,7 +903,7 @@ function opfill(){const o=$('opts'),s=selected(),bySel=tool==='select'&&(s.lengt
   const kids=[];keys.forEach((k,n)=>{if(n)kids.push(h('i'));kids.push(C[k]())});
   if(bySel&&!edit){const act=(i,t,f,c='')=>{const b=h('button',{className:'act2 '+c,onclick:f});b.append(icon(i));b.title=t;b.ariaLabel=t;return b};if(kids.length)kids.push(h('i'));
     if(doc.layers.length>1){const one=new Set(s.map(i=>i.layer)).size===1?s[0].layer:'';kids.push(h('label',{},tight?'':'레이어',h('select',{id:'p-layer',style:'max-width:9em;color:var(--ink)',onchange:e=>{const to=e.target.value;if(to==='out')return outSel();if(to)change(()=>replace(sel,i=>({...i,layer:to})));prune();ui()}},...(one?[]:[h('option',{value:''},'여러 레이어')]),...(one&&doc.layers.find(l=>l.id===one)?.free?[h('option',{value:'',selected:true},'레이어 밖')]:[h('option',{value:'out'},'레이어 밖으로 꺼내기')]),...doc.layers.filter(l=>!l.free).reverse().map(l=>h('option',{value:l.id,selected:l.id===one},pathOf(l))))))}
-    kids.push(act('up','맨 앞으로 ( ] )',()=>order(true)),act('down','맨 뒤로 ( [ )',()=>order(false)),act('copy','복제 (Ctrl+D)',()=>insert(selected(),24,24)),act('trash','삭제 (Delete)',()=>removeIds(new Set(sel)),'danger'))}
+    kids.push(act('up','맨 앞으로 ( ] )',()=>order(true)),act('down','맨 뒤로 ( [ )',()=>order(false)),act('copy','복제 (Ctrl+D)',()=>twin()),act('trash','삭제 (Delete)',()=>removeIds(new Set(sel)),'danger'))}
   const x=o.scrollLeft;o.hidden=!kids.length;o.replaceChildren(...kids);o.scrollLeft=x;
   if(pop?.size){const b=$('sz');if(!b)closePop();else{pop.b=b;b.setAttribute('aria-expanded','true');pop.el.replaceChildren(...box())}}}
 /* 휴대폰: 자주 쓰는 것만 한 줄로, 나머지는 '꾸미기'에서 */
@@ -910,7 +912,7 @@ function mopts(o,keys,val,C,bySel,s){const lay=!$('layers').hidden,rows=()=>keys
   o.hidden=!!edit||lay||!keys.length&&!bySel;if(o.hidden)return o.replaceChildren();
   const style=()=>{const el=popup(o,h('h2',{},'꾸미기'),...rows());if(el){el.classList.add('style');pop.style=true}},act=(i,t,f,c='')=>{const b=h('button',{className:'act '+c,onclick:f},t);b.prepend(icon(i));return b};let kids;
   if(bySel){kids=[];if(s.length===1&&/text|shape/.test(s[0].type))kids.push(act('pen',s[0].type==='shape'&&!s[0].t?'글 넣기':'글 고치기',()=>openEd(s[0])));if(keys.length)kids.push(act('sliders','꾸미기',style));
-    kids.push(act('copy','복제',()=>insert(selected(),24,24)),act('up','맨 앞',()=>order(true)),act('down','맨 뒤',()=>order(false)),act('trash','삭제',()=>removeIds(new Set(sel)),'danger'))}
+    kids.push(act('copy','복제',()=>twin()),act('up','맨 앞',()=>order(true)),act('down','맨 뒤',()=>order(false)),act('trash','삭제',()=>removeIds(new Set(sel)),'danger'))}
   else{const c=keys.find(k=>/color/.test(k)),b=h('button',{className:'set',ariaLabel:'꾸미기',onclick:style});b.append(icon('sliders'),'꾸미기');kids=c?[C[c](),b]:keys.map(k=>C[k]());if(tool==='symbol')kids.unshift(C.sym())}
   const x=o.scrollLeft;o.replaceChildren(...kids);o.scrollLeft=x}
 let lastTapId='',lastTapT=0;const dbl=(e,id)=>{const n=performance.now(),r=e.detail===2||(M&&lastTapId===id&&n-lastTapT<380);lastTapId=id;lastTapT=n;return r};
@@ -1135,7 +1137,7 @@ async function pinWeb(){if(Wn!==window){Wn.close();return}endEdit();closePop();l
 {const q=matchMedia('(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui)'),f=()=>{if(Wn===window)pinUI(q.matches&&'documentPictureInPicture'in window&&window===window.top,false)};q.addEventListener('change',f);f();$('bPin').onclick=pinWeb}
 
 /* ---------- 업데이트 알림 (공유 사이트에서만. BUILD는 build.py가 채운다) ---------- */
-const BUILD='326b9db07c';
+const BUILD='e2794f31e7';
 if(BUILD){let seenV=BUILD,lastC=Date.now(),busy=false;
   const check=async()=>{if(busy||Date.now()-lastC<30000)return;busy=true;lastC=Date.now();try{const n=await(await fetch('version.json',{cache:'no-store'})).json();
     if(n.v&&n.v!==seenV&&n.v!==BUILD&&(await(await fetch('./',{cache:'no-store'})).text()).includes("BUILD='"+n.v+"'")){seenV=n.v;$('updN').textContent=String(n.note||'').slice(0,120);$('upd').hidden=false}}catch{}busy=false};
