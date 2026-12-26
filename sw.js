@@ -1,5 +1,5 @@
 // 온라인이면 항상 최신 파일을 받고, 끊겼을 때만 보관해 둔 것을 쓴다
-const C = "monun-v1", FILES = ["./", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+const C = "monun-v2", FILES = ["./", "manifest.webmanifest", "icon-192.png", "icon-512.png", "favicon-48.png", "apple-touch-icon.png"];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(C).then(c => c.addAll(FILES))); });
 self.addEventListener("activate", e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith("monun-") && x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", e => {
