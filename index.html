@@ -465,6 +465,13 @@ function pick(x,y,tol,loose){for(let n=doc.layers.length;n--;){const l=doc.layer
 const imgs=new Map(),openL=new Set();
 /* 링크로만 연결된 이미지는 그림 파일로 구울 수 없어서, 내보내기와 미리보기에서는 뺀다 */
 let baking=false;const remote=s=>!s.startsWith('data:');
+/* 사진을 한 번에 많이 줄이면 픽셀을 건너뛰어 깨진다. 반씩 줄인 사본을 만들어 두고 보이는 크기에 가까운 것을 쓴다.
+   한 화면에 너무 오래 걸리면 나머지는 다음 화면에서 만들고, 사본이 많아지면 오래 안 쓴 것부터 버린다 */
+const halves=new Map();let halfPx=0,halfT=0;const HALF_MAX=5e7;
+function small(m,w,hh){let e=m,x=m.naturalWidth,y=m.naturalHeight,k=0,a=halves.get(m);if(x<2*w||y<2*hh)return m;if(a)halves.delete(m);else a=[];halves.set(m,a);
+  while(x>=2*w&&y>=2*hh&&x>3&&y>3){x=Math.ceil(x/2);y=Math.ceil(y/2);if(!a[k]){if(halfT>12&&!baking){redraw();break}const t=performance.now(),c=document.createElement('canvas');c.width=x;c.height=y;const g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(e,0,0,x,y);a[k]=c;halfPx+=x*y;halfT+=performance.now()-t}e=a[k++]}
+  if(halfPx>HALF_MAX)for(const[o,b]of halves){if(o===m||halfPx<=HALF_MAX)break;for(const c of b){halfPx-=c.width*c.height;c.width=0}halves.delete(o)}
+  return e}
 function img(src){let m=imgs.get(src);if(!m){m=new Image();if(remote(src))m.referrerPolicy='no-referrer';m.onload=()=>{redraw();if(openL.size)layerUI()};m.src=src;imgs.set(src,m)}return m}
 function paper(c,w,hh,vx,vy,z,bg){
   c.fillStyle=bg.paper;c.fillRect(0,0,w,hh);if(bg.type==='plain')return;
@@ -497,7 +504,7 @@ function paint(c,i){if(i.type==='ink')return inkPaint(c,i);const co=ink(i);
   else if(i.type==='text'){const l=layout(i);if(i.fill){c.save();c.shadowColor='#1b142040';c.shadowBlur=10;c.shadowOffsetY=3;c.fillStyle=i.fill;c.beginPath();c.roundRect(i.x,i.y,l.w,l.h,Math.min(6,i.size/3));c.fill();c.restore()}
     c.font=fontOf(i);c.fillStyle=co;c.textBaseline='middle';l.lines.forEach((t,n)=>c.fillText(t,i.x+l.pad,i.y+l.pad+(n+.5)*l.lh))}
   else if(i.type==='shape'){c.beginPath();if(i.kind==='ellipse')c.ellipse(i.x+i.w/2,i.y+i.h/2,i.w/2,i.h/2,0,0,7);else c.roundRect(i.x,i.y,i.w,i.h,Math.min(8,i.w/4,i.h/4));if(i.fill){c.fillStyle=i.fill;c.fill()}c.strokeStyle=co;c.lineWidth=i.width;c.lineCap='round';c.setLineDash(dashes(i));c.stroke();c.setLineDash([]);if(i.t)paintCap(c,i)}
-  else if(i.type==='image'){const m=img(i.src);if(m.complete&&m.naturalWidth&&!(baking&&remote(i.src)))c.drawImage(m,i.x,i.y,i.w,i.h);else{c.fillStyle='#99999940';c.fillRect(i.x,i.y,i.w,i.h)}}
+  else if(i.type==='image'){const m=img(i.src);if(m.complete&&m.naturalWidth&&!(baking&&remote(i.src))){const t=c.getTransform(),e=/^data:image\/svg/.test(i.src)?m:small(m,i.w*t.a,i.h*t.d);c.imageSmoothingQuality=m.naturalWidth>i.w*t.a?'high':'medium';c.drawImage(e,i.x,i.y,i.w,i.h)}else{c.fillStyle='#99999940';c.fillRect(i.x,i.y,i.w,i.h)}}
   else if(i.type==='link'){const p=linkPts(i).slice(),n=p.length,s=9+i.width*2.6;c.strokeStyle=c.fillStyle=co;c.lineWidth=i.width;c.lineJoin='round';c.lineCap=i.dash===true?'butt':'round';
     const back=(k)=>{let x=p[k?0:n-2],y=p[k?1:n-1],q=k?2:n-4;while(q>0&&q<n-2&&Math.hypot(p[q]-x,p[q+1]-y)<s)q+=k?2:-2;return Math.atan2(y-p[q+1],x-p[q])},a1=back(0),a0=back(1),x1=p[n-2],y1=p[n-1],x0=p[0],y0=p[1];
     const e1=i.arrow==='end'||i.arrow==='both',e0=i.arrow==='both';
@@ -526,7 +533,7 @@ function handles(){const s=selected();if(!s.length||tool!=='select')return[];
   if(s.length===1&&s[0].type==='link'){const p=linkPts(s[0]);return[['from',...toS(p[0],p[1])],['to',...toS(p.at(-2),p.at(-1))]]}
   if(s.every(i=>i.type==='link'))return[];
   const b=selBox(),[x,y]=toS(b.x,b.y),[X,Y]=toS(b.x+b.w,b.y+b.h),r=[['nw',x-5,y-5],['ne',X+5,y-5],['sw',x-5,Y+5],['se',X+5,Y+5]];if(s.length===1&&s[0].type==='text')r.push(['w',X+5,(y+Y)/2]);return r}
-function frame(){raf=0;scene(cx,W,H,dpr,doc.view,doc,live||(M&&edit&&!edit.sh?edit.p:null));const c=cx;c.setTransform(dpr,0,0,dpr,0,0);const A='#4a6cf5';c.strokeStyle=A;c.lineWidth=1.5;
+function frame(){raf=0;halfT=0;scene(cx,W,H,dpr,doc.view,doc,live||(M&&edit&&!edit.sh?edit.p:null));const c=cx;c.setTransform(dpr,0,0,dpr,0,0);const A='#4a6cf5';c.strokeStyle=A;c.lineWidth=1.5;
   const rect=(b,m=5)=>{const[x,y]=toS(b.x,b.y);c.strokeRect(x-m,y-m,b.w*doc.view.z+m*2,b.h*doc.view.z+m*2)};
   if(tool==='select'){const s=selected();if(s.length>1){c.globalAlpha=.5;s.forEach(i=>i.type!=='link'&&rect(bounds(i),2));c.globalAlpha=1}
     if(s.length&&!(s.length===1&&s[0].type==='link'))rect(selBox());
@@ -535,6 +542,8 @@ function frame(){raf=0;scene(cx,W,H,dpr,doc.view,doc,live||(M&&edit&&!edit.sh?ed
   if(box){c.fillStyle='#4a6cf522';c.lineWidth=1;c.fillRect(...box);c.strokeRect(...box)}
   if(eraseAt){c.strokeStyle='#777';c.lineWidth=1.5;c.beginPath();c.arc(...eraseAt,opts.eraser.width/2,0,7);c.stroke()}
   if(D.activeElement!==$('zv'))$('zv').value=Math.round(doc.view.z*100)+'%';if(edit)placeEd()}
+/* 맨 위 고정 창으로 옮기면 원래 창의 감시는 멈추므로, 지금 있는 창의 것으로 다시 건다 */
+let seeing=null;function watchSize(){seeing?.disconnect();seeing=new Wn.ResizeObserver(size);seeing.observe(main)}
 let lastW=0;function size(){layFit();const r=main.getBoundingClientRect();W=Math.max(1,r.width);H=Math.max(1,r.height);dpr=Math.min(3,Wn.devicePixelRatio||1);cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);if(raf)Wn.cancelAnimationFrame(raf);frame();if(lastW&&lastW!==W&&!g)opbar();lastW=W}
 function zoomAt(z,x=W/2,y=H/2){z=clamp(z,.05,8);const[a,b]=toW(x,y);doc.view={z,x:a-(x-W/2)/z,y:b-(y-H/2)/z};queueSave();redraw()}
 function fit(){const b=union(doc.items.filter(i=>shown(i)));if(!b){doc.view={x:0,y:0,z:1}}else{const L=M?(W>H?74:16):W>760?80:16,R=M?16:W>1180&&!$('layers').hidden?300:16,T=70,B=M?(W>H?70:140):W>760?20:130;const z=clamp(Math.min((W-L-R)/b.w,(H-T-B)/b.h),.05,1.5);doc.view={z,x:b.x+b.w/2-(L-R)/2/z,y:b.y+b.h/2-(T-B)/2/z}}queueSave();redraw()}
@@ -694,7 +703,7 @@ const union2=its=>{const n=its.filter(i=>i.type!=='link');const b=n.length?union
 const readURL=b=>new Promise((r,j)=>{const f=new FileReader();f.onload=()=>r(f.result);f.onerror=()=>j(f.error);f.readAsDataURL(b)});
 const loadImg=src=>new Promise((r,j)=>{const m=new Image();m.onload=()=>r(m);m.onerror=()=>j(Error('이미지를 읽을 수 없어요'));m.src=src});
 async function shrink(f){let src=await readURL(f),m=await loadImg(src),w=m.naturalWidth||400,hh=m.naturalHeight||300;
-      if(f.size>4e6||Math.max(w,hh)>4000){const k=Math.min(1,2600/Math.max(w,hh)),c=h('canvas',{width:Math.round(w*k),height:Math.round(hh*k)});c.getContext('2d').drawImage(m,0,0,c.width,c.height);const s2=c.toDataURL('image/webp',.9);if(s2.length<src.length)src=s2}
+      if(f.size>4e6||Math.max(w,hh)>4000){const k=Math.min(1,2600/Math.max(w,hh)),c=h('canvas',{width:Math.round(w*k),height:Math.round(hh*k)});const g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(m,0,0,c.width,c.height);const s2=c.toDataURL('image/webp',.9);if(s2.length<src.length)src=s2}
   return{src,w,hh}}
 async function addImages(files,x,y){if(!canDraw())return;const out=[];let bad=0;
   for(const f of files)try{const{src,w,hh}=await shrink(f),k=Math.min(1,360/Math.max(w,hh));out.push({type:'image',id:uid(),layer:doc.active,src,w:w*k,h:hh*k,x:0,y:0})}catch{bad++}
@@ -1087,7 +1096,7 @@ function sample(){const d=newDoc('작은 서재 레퍼런스'),[a,b,c]=[uid(),ui
 /* ---------- 맨 위 고정 ---------- */
 function pinUI(show,onTop){const b=$('bPin');b.hidden=!show;label(b,'pin',onTop?'고정 풀기':'맨 위 고정',onTop?'맨 위 고정 풀기':'항상 다른 창 위에 두기');b.setAttribute('aria-pressed',String(!!onTop))}
 /* 설치한 웹앱: 항상 위에 뜨는 작은 창으로 화면을 통째로 옮겼다가, 그 창이 닫히면 되돌린다 */
-function moved(d,w){D=d;Wn=w;raf=0;asked.clear();lay=new WeakMap();caps=new WeakMap();bnd=new WeakMap();g=null;ptr.clear();space=false;size();loadFonts();ui();pinUI(true,w!==window)}
+function moved(d,w){D=d;Wn=w;raf=0;asked.clear();lay=new WeakMap();caps=new WeakMap();bnd=new WeakMap();g=null;ptr.clear();space=false;watchSize();size();loadFonts();ui();pinUI(true,w!==window)}
 async function pinWeb(){if(Wn!==window){Wn.close();return}endEdit();closePop();let w;
   try{w=await documentPictureInPicture.requestWindow({width:Math.min(1000,Math.round(screen.availWidth*.6)),height:Math.min(720,Math.round(screen.availHeight*.7))})}catch{return toast('맨 위 창을 열지 못했어요')}
   for(const e of document.head.querySelectorAll('style,link[rel=stylesheet]'))w.document.head.append(e.cloneNode(true));w.document.title=document.title;w.document.documentElement.lang='ko';
@@ -1097,7 +1106,7 @@ async function pinWeb(){if(Wn!==window){Wn.close();return}endEdit();closePop();l
 {const q=matchMedia('(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui)'),f=()=>{if(Wn===window)pinUI(q.matches&&'documentPictureInPicture'in window&&window===window.top,false)};q.addEventListener('change',f);f();$('bPin').onclick=pinWeb}
 
 /* ---------- 업데이트 알림 (공유 사이트에서만. BUILD는 build.py가 채운다) ---------- */
-const BUILD='cdfc90fc3d';
+const BUILD='09dc1d54ec';
 if(BUILD){let seenV=BUILD,lastC=Date.now(),busy=false;
   const check=async()=>{if(busy||Date.now()-lastC<30000)return;busy=true;lastC=Date.now();try{const n=await(await fetch('version.json',{cache:'no-store'})).json();
     if(n.v&&n.v!==seenV&&n.v!==BUILD&&(await(await fetch('./',{cache:'no-store'})).text()).includes("BUILD='"+n.v+"'")){seenV=n.v;$('updN').textContent=String(n.note||'').slice(0,120);$('upd').hidden=false}}catch{}busy=false};
@@ -1105,7 +1114,7 @@ if(BUILD){let seenV=BUILD,lastC=Date.now(),busy=false;
   setInterval(check,300000);on('focus',check);on('online',check);on('visibilitychange',()=>{if(!document.hidden)check()})}
 
 /* ---------- 시작 ---------- */
-new ResizeObserver(size).observe(main);D.fonts?.ready.then(()=>{lay=new WeakMap();caps=new WeakMap();bnd=new WeakMap();redraw()});
+watchSize();on('resize',size);D.fonts?.ready.then(()=>{lay=new WeakMap();caps=new WeakMap();bnd=new WeakMap();redraw()});
 showL(!M&&Wn.innerWidth>900);
 (async()=>{let r=null;try{const last=localStorage.getItem('moboard-last');r=last&&await db('get',last);if(!r)r=(await db('getAll')).sort((a,b)=>b.updated-a.updated)[0]}catch{}
   try{const has=new Set(await(async()=>{const d=await openDB();return new Promise((r,j)=>{const q=d.transaction('boards').objectStore('boards').getAllKeys();q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error)})})());tabs=tabs.filter(t=>has.has(t.id))}catch{}
